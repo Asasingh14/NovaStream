@@ -43,7 +43,10 @@ jobs:
         run: bandit -r src
         
       - name: Run tests
-        run: pytest --cov --cov-branch --cov-report=xml --junitxml=junit.xml -o junit_family=legacy
+        # xvfb-run gives the GUI tests a virtual display so they build the real window.
+        run: |
+          command -v xvfb-run || (sudo apt-get update && sudo apt-get install -y xvfb)
+          xvfb-run -a pytest --cov --cov-branch --cov-report=xml --junitxml=junit.xml -o junit_family=legacy
 
       - name: Build and inspect Python package
         run: |

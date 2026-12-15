@@ -11,12 +11,16 @@ from importlib import resources
 from multiprocessing.dummy import Pool as ThreadPool
 from threading import Event, Thread
 from tkinter import filedialog, messagebox, simpledialog, ttk
+from types import SimpleNamespace
 
 from src.downloader import DownloadControl, download_episode, sanitize_path_component
 from src.scraper import find_episode_links
 from src.utils import expand_ranges
 
 logger = logging.getLogger(__name__)
+
+
+EPISODE_URL_PATTERN = re.compile(r"(?:episode|ep)[-_/]?(\d+)", re.IGNORECASE)
 
 
 def _queue_file_path():
@@ -26,8 +30,169 @@ def _queue_file_path():
     return os.path.join(os.path.expanduser("~"), ".novastream", "drama_queue.json")
 
 
-def main():
-    root = tk.Tk()
+def max_worker_count(cpu_count=None):
+    """Return the largest worker count the GUI offers (1 to 16)."""
+    if cpu_count is None:
+        cpu_count = mp.cpu_count()
+    return max(1, min(16, cpu_count))
+
+
+def build_config(url, name, output, download_all, episode_list, workers, retries, delay, max_workers):
+    """Normalise raw form values into a download config."""
+    return {
+        "url": url.strip(),
+        "name": name.strip(),
+        "output": output.strip() or "downloads",
+        "download_all": bool(download_all),
+        "episode_list": episode_list.strip(),
+        "workers": max(1, min(max_workers, workers)),
+        "retries": max(0, retries),
+        "delay": max(0, delay),
+    }
+
+
+def validate_config(config):
+    """Return an error message for an invalid config, or None when it is valid."""
+    if not re.match(r"^https?://", config.get("url", ""), re.IGNORECASE):
+        return "Enter a valid http:// or https:// drama URL."
+    if not config.get("download_all"):
+        selection = config.get("episode_list", "")
+        if not selection:
+            return "Enter an episode selection or enable Download ALL episodes."
+        try:
+            expand_ranges(selection)
+        except (TypeError, ValueError):
+            return "Episode selection must look like 1,3-5."
+    return None
+
+
+def queue_label(config):
+    """Text shown for a config in the drama queue list."""
+    return config.get("name") or config["url"]
+
+
+def form_values(config, max_workers):
+    """Turn a saved config back into the values the form shows."""
+    return {
+        "url": config.get("url", ""),
+        "name": config.get("name", ""),
+        "output": config.get("output", "downloads"),
+        "download_all": bool(config.get("download_all", True)),
+        "episode_list": config.get("episode_list", ""),
+        "workers": max(1, min(max_workers, int(config.get("workers", 4)))),
+        "retries": max(0, int(config.get("retries", 3))),
+        "delay": max(0, int(config.get("delay", 0))),
+    }
+
+
+def read_queue(queue_file, legacy_queue_file):
+    """Load saved queue entries, falling back to the legacy location."""
+    load_path = queue_file if os.path.exists(queue_file) else legacy_queue_file
+    try:
+        with open(load_path, "r", encoding="utf-8") as queue_handle:
+            saved = json.load(queue_handle)
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, TypeError) as e:
+        logger.warning("Failed to load drama queue: %s", e)
+        return []
+    if not isinstance(saved, list):
+        logger.warning("Ignoring drama queue file that is not a list: %s", load_path)
+        return []
+    return [config for config in saved if isinstance(config, dict) and config.get("url")]
+
+
+def write_queue(queue_file, drama_queue):
+    """Save the queue as JSON. Raises OSError when the file can't be written."""
+    os.makedirs(os.path.dirname(queue_file), exist_ok=True)
+    with open(queue_file, "w", encoding="utf-8") as queue_handle:
+        json.dump(drama_queue, queue_handle, indent=2)
+
+
+def drama_location(config):
+    """Return the folder-safe drama name and the folder its episodes go in."""
+    url = config["url"]
+    raw_name = config.get("name") or re.sub(r"[^0-9a-zA-Z]+", "_", url.rstrip("/").split("/")[-1])
+    drama_name = sanitize_path_component(raw_name, fallback="download").replace(" ", "_")
+    return drama_name, os.path.join(config.get("output") or "downloads", drama_name)
+
+
+def _numbered_episode_urls(url, numbers):
+    return [(number, f"{url.rstrip('/')}-episode-{number}/") for number in numbers]
+
+
+def plan_episodes(config, find_links, ask_total, control=None):
+    """Work out which (number, url) pairs to download.
+
+    Returns None when the job was cancelled (including when the user dismisses
+    the total-episodes prompt) and an empty list when nothing matched.
+    """
+    url = config["url"]
+    match = EPISODE_URL_PATTERN.search(url)
+    if match:
+        return [(int(match.group(1)), url)]
+
+    episodes_found = find_links(url, control=control)
+    if control is not None and control.cancelled.is_set():
+        return None
+    if not episodes_found and config.get("download_all"):
+        total = ask_total()
+        if not total:
+            return None
+        episodes_found = _numbered_episode_urls(url, range(1, total + 1))
+    elif not episodes_found and config.get("episode_list"):
+        episodes_found = _numbered_episode_urls(url, expand_ranges(config["episode_list"]))
+
+    if config.get("download_all"):
+        episodes = list(episodes_found)
+    else:
+        requested = set(expand_ranges(config["episode_list"]))
+        episodes = [item for item in episodes_found if item[0] in requested]
+    episodes.sort(key=lambda item: item[0])
+    return episodes
+
+
+def describe_outcome(successes=0, failures=0, cancelled=False, error_message=None, drama_dir=None,
+                     announce_success=True):
+    """Return (status bar text, dialog) for a finished job.
+
+    dialog is None or a (messagebox function name, title, message) tuple.
+    """
+    if cancelled:
+        return "Canceled; completed files kept", None
+    if error_message:
+        return "Failed", ("showerror", "Download Error", error_message)
+    if failures:
+        if successes:
+            return "Completed with errors", (
+                "showwarning",
+                "Download Incomplete",
+                f"{successes} succeeded and {failures} failed. Files saved in:\n{drama_dir}",
+            )
+        return "Failed", (
+            "showerror",
+            "Download Failed",
+            f"No episodes downloaded successfully; {failures} failed.",
+        )
+    if announce_success:
+        return "Completed", (
+            "showinfo",
+            "Done",
+            f"✅ Done! {successes} succeeded, {failures} failed. Files saved in:\n{drama_dir}",
+        )
+    return "Completed", None
+
+
+def queue_summary(successes, failures):
+    return f"{successes} drama(s) completed; {failures} failed."
+
+
+def build_app(root):
+    """Build the NovaStream window inside ``root`` and return its parts.
+
+    The returned namespace exposes the form variables, widgets and actions so
+    tests (and other front ends) can drive the GUI without clicking.
+    """
     root.title("NovaStream")
     root.geometry("900x560")
     root.minsize(760, 480)
@@ -74,7 +239,7 @@ def main():
     status_bar = ttk.Label(root, text="Ready", relief="sunken", anchor="w")
     status_bar.grid(row=2, column=0, columnspan=2, sticky="EW")
 
-    max_workers = max(1, min(16, mp.cpu_count()))
+    max_workers = max_worker_count()
     url_var = tk.StringVar()
     name_var = tk.StringVar()
     output_var = tk.StringVar(value="downloads")
@@ -182,53 +347,29 @@ def main():
     queue_buttons = []
 
     def config_from_form():
-        return {
-            "url": url_var.get().strip(),
-            "name": name_var.get().strip(),
-            "output": output_var.get().strip() or "downloads",
-            "download_all": bool(all_var.get()),
-            "episode_list": episodes_var.get().strip(),
-            "workers": max(1, min(max_workers, workers_var.get())),
-            "retries": max(0, retries_var.get()),
-            "delay": max(0, schedule_var.get()),
-        }
-
-    def validate_config(config):
-        if not re.match(r"^https?://", config.get("url", ""), re.IGNORECASE):
-            return "Enter a valid http:// or https:// drama URL."
-        if not config.get("download_all"):
-            selection = config.get("episode_list", "")
-            if not selection:
-                return "Enter an episode selection or enable Download ALL episodes."
-            try:
-                expand_ranges(selection)
-            except (TypeError, ValueError):
-                return "Episode selection must look like 1,3-5."
-        return None
+        return build_config(
+            url_var.get(),
+            name_var.get(),
+            output_var.get(),
+            all_var.get(),
+            episodes_var.get(),
+            workers_var.get(),
+            retries_var.get(),
+            schedule_var.get(),
+            max_workers,
+        )
 
     def save_queue():
         try:
-            os.makedirs(os.path.dirname(queue_file), exist_ok=True)
-            with open(queue_file, "w", encoding="utf-8") as queue_handle:
-                json.dump(drama_queue, queue_handle, indent=2)
+            write_queue(queue_file, drama_queue)
         except OSError as e:
             logger.error("Failed to save drama queue: %s", e)
             messagebox.showerror("Queue Error", f"Could not save the queue:\n{e}")
 
     def load_queue():
-        load_path = queue_file if os.path.exists(queue_file) else legacy_queue_file
-        try:
-            with open(load_path, "r", encoding="utf-8") as queue_handle:
-                saved = json.load(queue_handle)
-        except FileNotFoundError:
-            return
-        except (OSError, ValueError, TypeError) as e:
-            logger.warning("Failed to load drama queue: %s", e)
-            return
-        for config in saved:
-            if isinstance(config, dict) and config.get("url"):
-                drama_queue.append(config)
-                queue_listbox.insert(tk.END, config.get("name") or config["url"])
+        for config in read_queue(queue_file, legacy_queue_file):
+            drama_queue.append(config)
+            queue_listbox.insert(tk.END, queue_label(config))
 
     def add_to_queue():
         config = config_from_form()
@@ -237,7 +378,7 @@ def main():
             messagebox.showerror("Invalid Download", error)
             return
         drama_queue.append(config)
-        queue_listbox.insert(tk.END, config["name"] or config["url"])
+        queue_listbox.insert(tk.END, queue_label(config))
         save_queue()
         update_controls()
 
@@ -270,15 +411,15 @@ def main():
         selection = queue_listbox.curselection()
         if not selection:
             return
-        config = drama_queue[selection[0]]
-        url_var.set(config.get("url", ""))
-        name_var.set(config.get("name", ""))
-        output_var.set(config.get("output", "downloads"))
-        all_var.set(bool(config.get("download_all", True)))
-        episodes_var.set(config.get("episode_list", ""))
-        workers_var.set(max(1, min(max_workers, int(config.get("workers", 4)))))
-        retries_var.set(max(0, int(config.get("retries", 3))))
-        schedule_var.set(max(0, int(config.get("delay", 0))))
+        values = form_values(drama_queue[selection[0]], max_workers)
+        url_var.set(values["url"])
+        name_var.set(values["name"])
+        output_var.set(values["output"])
+        all_var.set(values["download_all"])
+        episodes_var.set(values["episode_list"])
+        workers_var.set(values["workers"])
+        retries_var.set(values["retries"])
+        schedule_var.set(values["delay"])
 
     queue_listbox.bind("<Double-Button-1>", load_selected_config)
 
@@ -392,31 +533,18 @@ def main():
                 queue_listbox.itemconfig(target_index, fg=color)
                 queue_listbox.selection_clear(target_index)
 
-            if cancelled:
-                status_bar.config(text="Canceled; completed files kept")
-            elif error_message:
-                status_bar.config(text="Failed")
-                messagebox.showerror("Download Error", error_message)
-            elif failures:
-                if successes:
-                    status_bar.config(text="Completed with errors")
-                    messagebox.showwarning(
-                        "Download Incomplete",
-                        f"{successes} succeeded and {failures} failed. Files saved in:\n{drama_dir}",
-                    )
-                else:
-                    status_bar.config(text="Failed")
-                    messagebox.showerror(
-                        "Download Failed",
-                        f"No episodes downloaded successfully; {failures} failed.",
-                    )
-            else:
-                status_bar.config(text="Completed")
-                if target_index is None:
-                    messagebox.showinfo(
-                        "Done",
-                        f"✅ Done! {successes} succeeded, {failures} failed. Files saved in:\n{drama_dir}",
-                    )
+            status_text, dialog = describe_outcome(
+                successes,
+                failures,
+                cancelled,
+                error_message,
+                drama_dir,
+                announce_success=target_index is None,
+            )
+            status_bar.config(text=status_text)
+            if dialog:
+                kind, title, message = dialog
+                getattr(messagebox, kind)(title, message)
 
             if on_complete:
                 on_complete(successful, cancelled)
@@ -433,14 +561,7 @@ def main():
         def worker():
             pool = None
             try:
-                url = config["url"]
-                raw_name = config.get("name") or re.sub(
-                    r"[^0-9a-zA-Z]+",
-                    "_",
-                    url.rstrip("/").split("/")[-1],
-                )
-                drama_name = sanitize_path_component(raw_name, fallback="download").replace(" ", "_")
-                drama_dir = os.path.join(config.get("output") or "downloads", drama_name)
+                drama_name, drama_dir = drama_location(config)
                 os.makedirs(drama_dir, exist_ok=True)
 
                 delay_seconds = max(0, int(config.get("delay", 0))) * 60
@@ -454,35 +575,10 @@ def main():
                         post_ui(lambda: finish(cancelled=True, drama_dir=drama_dir))
                         return
 
-                match = re.search(r"(?:episode|ep)[-_/]?(\d+)", url, re.IGNORECASE)
-                if match:
-                    episodes = [(int(match.group(1)), url)]
-                else:
-                    episodes_found = find_episode_links(url, control=control)
-                    if control.cancelled.is_set():
-                        post_ui(lambda: finish(cancelled=True, drama_dir=drama_dir))
-                        return
-                    if not episodes_found and config.get("download_all"):
-                        total = ask_total_episodes()
-                        if not total:
-                            post_ui(lambda: finish(cancelled=True, drama_dir=drama_dir))
-                            return
-                        episodes_found = [
-                            (number, f"{url.rstrip('/')}-episode-{number}/")
-                            for number in range(1, total + 1)
-                        ]
-                    elif not episodes_found and config.get("episode_list"):
-                        episodes_found = [
-                            (number, f"{url.rstrip('/')}-episode-{number}/")
-                            for number in expand_ranges(config["episode_list"])
-                        ]
-                    if config.get("download_all"):
-                        episodes = episodes_found
-                    else:
-                        requested = set(expand_ranges(config["episode_list"]))
-                        episodes = [item for item in episodes_found if item[0] in requested]
-
-                episodes.sort(key=lambda item: item[0])
+                episodes = plan_episodes(config, find_episode_links, ask_total_episodes, control)
+                if episodes is None:
+                    post_ui(lambda: finish(cancelled=True, drama_dir=drama_dir))
+                    return
                 if not episodes:
                     post_ui(lambda: finish(error_message="No matching episodes were found.", drama_dir=drama_dir))
                     return
@@ -553,7 +649,7 @@ def main():
                 set_controls_enabled(True)
                 messagebox.showinfo(
                     "Queue Complete",
-                    f"{results['successes']} drama(s) completed; {results['failures']} failed.",
+                    queue_summary(results["successes"], results["failures"]),
                 )
                 return
 
@@ -624,6 +720,51 @@ def main():
     all_var.trace_add("write", update_controls)
     load_queue()
     update_controls()
+
+    return SimpleNamespace(
+        root=root,
+        menubar=menubar,
+        status_bar=status_bar,
+        max_workers=max_workers,
+        url_var=url_var,
+        name_var=name_var,
+        output_var=output_var,
+        all_var=all_var,
+        episodes_var=episodes_var,
+        workers_var=workers_var,
+        retries_var=retries_var,
+        schedule_var=schedule_var,
+        url_entry=url_entry,
+        episodes_entry=episodes_entry,
+        all_check=all_check,
+        start_btn=start_btn,
+        start_selected_btn=start_selected_btn,
+        start_all_btn=start_all_btn,
+        add_btn=add_btn,
+        queue_listbox=queue_listbox,
+        drama_queue=drama_queue,
+        queue_file=queue_file,
+        job_state=job_state,
+        config_from_form=config_from_form,
+        browse_output=browse_output,
+        add_to_queue=add_to_queue,
+        remove_from_queue=remove_from_queue,
+        move_queue=move_queue,
+        load_selected_config=load_selected_config,
+        set_controls_enabled=set_controls_enabled,
+        download_series=download_series,
+        run_queue=run_queue,
+        start_current=start_current,
+        start_selected=start_selected,
+        start_all=start_all,
+        update_controls=update_controls,
+        post_ui=post_ui,
+    )
+
+
+def main():
+    root = tk.Tk()
+    build_app(root)
     root.mainloop()
 
 
