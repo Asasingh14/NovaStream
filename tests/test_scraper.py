@@ -1,6 +1,10 @@
-from src.scraper import find_episode_links
 import logging
+from threading import Event
+
 import requests
+
+from src.scraper import find_episode_links
+
 
 class DummyResp:
     def __init__(self, text):
@@ -37,7 +41,7 @@ def test_find_episode_links_none(monkeypatch):
     # No links and fallback driver raises
     monkeypatch.setattr('src.scraper.requests.get', lambda *args, **kwargs: DummyResp(''))
     def bad_driver():
-        raise Exception('no driver')
+        raise RuntimeError('no driver')
     monkeypatch.setattr('src.scraper.get_driver', bad_driver)
     links = find_episode_links('https://none/')
     assert links == []
@@ -58,4 +62,32 @@ def test_find_episode_links_static_request_exception(monkeypatch, caplog):
     # warning logged about fetch failure
     assert any('Failed to fetch homepage' in rec.message for rec in caplog.records)
     # fallback found link
-    assert links == [(20, 'https://error.test/series/ep-20')] 
+    assert links == [(20, 'https://error.test/series/ep-20')]
+
+
+def test_find_episode_links_closes_driver_after_failure(monkeypatch):
+    monkeypatch.setattr('src.scraper.requests.get', lambda *args, **kwargs: DummyResp(''))
+    closed = {'value': False}
+
+    class FailingDriver:
+        def get(self, _url):
+            raise RuntimeError('navigation failed')
+
+        def quit(self):
+            closed['value'] = True
+
+    monkeypatch.setattr('src.scraper.get_driver', lambda: FailingDriver())
+
+    assert find_episode_links('https://none.test') == []
+    assert closed['value'] is True
+
+
+def test_find_episode_links_returns_before_request_when_cancelled(monkeypatch):
+    control = type('Control', (), {'cancelled': Event()})()
+    control.cancelled.set()
+    monkeypatch.setattr(
+        'src.scraper.requests.get',
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('request should not run')),
+    )
+
+    assert find_episode_links('https://none.test', control=control) == []

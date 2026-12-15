@@ -2,9 +2,10 @@ blinker<1.5
 selenium-wire
 selenium
 webdriver-manager
+setuptools<81
+pyOpenSSL<26.2
 requests
 beautifulsoup4
 tqdm
 art
 colorama
-urlgrabber
