@@ -14,7 +14,7 @@ try:
     from tkinter import filedialog, messagebox, simpledialog, ttk  # noqa: F401
 
     HAVE_TKINTER = True
-except ImportError:
+except ImportError:  # pragma: no cover - only where tkinter isn't installed
     HAVE_TKINTER = False
 
     _tkinter = types.ModuleType("tkinter")

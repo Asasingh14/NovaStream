@@ -194,7 +194,7 @@ def test_drama_location_blocks_path_traversal():
 
 
 def fail_if_called(*_args, **_kwargs):
-    raise AssertionError("should not be called")
+    raise AssertionError("should not be called")  # pragma: no cover
 
 
 def test_plan_episodes_single_episode_url_skips_scraping():

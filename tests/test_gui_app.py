@@ -18,6 +18,23 @@ from src import gui
 tk = gui.tk
 
 
+STARTED_THREADS = []
+
+
+@pytest.fixture(autouse=True)
+def track_threads(monkeypatch):
+    """Record the background threads the GUI starts so tests can wait for them."""
+    STARTED_THREADS.clear()
+    real_thread = gui.Thread
+
+    def tracked(*args, **kwargs):
+        thread = real_thread(*args, **kwargs)
+        STARTED_THREADS.append(thread)
+        return thread
+
+    monkeypatch.setattr(gui, "Thread", tracked)
+
+
 @pytest.fixture
 def dialogs(monkeypatch):
     calls = []
@@ -48,7 +65,7 @@ def queue_path(tmp_path, monkeypatch):
     return path
 
 
-def skip_or_fail(reason):
+def skip_or_fail(reason):  # pragma: no cover - only runs when the GUI tests cannot
     # CI sets NOVASTREAM_REQUIRE_GUI_TESTS so these tests can't be skipped there unnoticed.
     if os.environ.get("NOVASTREAM_REQUIRE_GUI_TESTS"):
         pytest.fail(f"GUI tests are required but cannot run: {reason}")
@@ -57,14 +74,14 @@ def skip_or_fail(reason):
 
 @pytest.fixture
 def make_app(queue_path, dialogs):
-    if not hasattr(tk, "TkVersion"):
+    if not hasattr(tk, "TkVersion"):  # pragma: no cover
         skip_or_fail("tkinter is not installed")
     roots = []
 
     def factory():
         try:
             root = tk.Tk()
-        except tk.TclError as exc:
+        except tk.TclError as exc:  # pragma: no cover
             skip_or_fail(f"no display available: {exc}")
         roots.append(root)
         app = gui.build_app(root)
@@ -77,7 +94,7 @@ def make_app(queue_path, dialogs):
             for pending in root.tk.splitlist(root.tk.call("after", "info")):
                 root.tk.call("after", "cancel", pending)
             root.destroy()
-        except tk.TclError:
+        except tk.TclError:  # pragma: no cover - window already gone
             pass
 
 
@@ -93,7 +110,7 @@ def pump_until(app, predicate, timeout=10):
         if predicate():
             return
         time.sleep(0.01)
-    raise AssertionError("GUI did not reach the expected state in time")
+    raise AssertionError("GUI did not reach the expected state in time")  # pragma: no cover
 
 
 def widget_state(widget):
@@ -122,7 +139,7 @@ def find_button(container, text):
     for child in container.winfo_children():
         if child.winfo_class() == "TButton" and child.cget("text") == text:
             return child
-    raise AssertionError(f"no {text!r} button")
+    raise AssertionError(f"no {text!r} button")  # pragma: no cover
 
 
 class FakeDownloads:
@@ -474,7 +491,15 @@ def test_delayed_start_can_be_cancelled(app, monkeypatch, fake_site):
     window.protocol("WM_DELETE_WINDOW")  # the close button runs the same cancel action
     find_button(window, "Cancel").invoke()
     pump_until(app, lambda: app.status_bar.cget("text") == "Canceled; completed files kept")
+    # The worker wakes from its delay and reports the cancel too; that second report is ignored.
+    pump_until(app, worker_threads_finished)
+    app.root.update()
+    assert app.status_bar.cget("text") == "Canceled; completed files kept"
     assert fake.calls == []
+
+
+def worker_threads_finished():
+    return all(not thread.is_alive() for thread in STARTED_THREADS)
 
 
 def test_second_download_waits_for_first(app, dialogs, monkeypatch, fake_site):
@@ -575,3 +600,69 @@ def test_main_builds_window_and_runs_loop(monkeypatch):
     monkeypatch.setattr(gui, "build_app", lambda given: events.append(("build", given)))
     gui.main()
     assert events == [("build", root), "mainloop"]
+
+
+def test_missing_icon_falls_back_to_text_logo(make_app, monkeypatch, caplog):
+    def no_image(*args, **kwargs):
+        raise tk.TclError("couldn't open icon")
+
+    monkeypatch.setattr(gui.tk, "PhotoImage", no_image)
+    app = make_app()
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("Failed to set window icon" in message for message in messages)
+    assert any("Failed to load logo image" in message for message in messages)
+    header = app.root.grid_slaves(row=0, column=0)[0]
+    assert [child.cget("text") for child in header.winfo_children()] == ["NovaStream"]
+
+
+def test_failing_ui_update_is_logged_and_loop_keeps_running(app, caplog):
+    ran = []
+
+    def broken():
+        raise RuntimeError("bad update")
+
+    app.post_ui(broken)
+    app.post_ui(lambda: ran.append(True))
+    pump_until(app, lambda: ran)
+    assert any("GUI update failed" in record.getMessage() for record in caplog.records)
+
+    app.post_ui(lambda: ran.append("again"))
+    pump_until(app, lambda: "again" in ran)
+
+
+def test_controls_ignore_widgets_without_state(app):
+    class StatelessWidget:
+        def config(self, **kwargs):
+            raise tk.TclError("unknown option -state")
+
+    # A widget that rejects -state must not stop the rest from being disabled.
+    app.form_widgets.insert(0, StatelessWidget())
+    app.set_controls_enabled(False)
+    assert widget_state(app.url_entry) == "disabled"
+    app.set_controls_enabled(True)
+    assert widget_state(app.url_entry) == "normal"
+
+
+def test_invalid_direct_download_reports_error(app, dialogs, monkeypatch):
+    install_downloads(monkeypatch, FakeDownloads())
+    app.download_series({"url": "nope"})
+    assert dialogs == [("showerror", "Invalid Download", "Enter a valid http:// or https:// drama URL.")]
+    assert app.job_state["running"] is False
+    assert progress_window(app) is None
+
+
+def test_scraper_error_after_cancel_counts_as_cancelled(app, dialogs, monkeypatch):
+    def fails_after_cancel(url, control=None):
+        control.cancelled.wait(10)
+        raise RuntimeError("browser closed")
+
+    monkeypatch.setattr(gui, "find_episode_links", fails_after_cancel)
+    install_downloads(monkeypatch, FakeDownloads())
+    fill_form(app)
+    app.start_current()
+    pump_until(app, lambda: progress_window(app) is not None)
+    find_button(progress_window(app), "Cancel").invoke()
+    pump_until(app, worker_threads_finished)
+    app.root.update()
+    assert app.status_bar.cget("text") == "Canceled; completed files kept"
+    assert dialogs == []

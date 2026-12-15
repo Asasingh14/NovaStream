@@ -121,7 +121,7 @@ def test_errors_after_cancel_are_not_logged(monkeypatch, caplog):
             raise RuntimeError("browser closed")
 
         def quit(self):
-            raise AssertionError("cancel path should not close the driver here")
+            raise AssertionError("cancel path should not close the driver here")  # pragma: no cover
 
     monkeypatch.setattr(scraper, "get_driver", lambda: Broken())
     assert find_episode_links("https://site.test/", control=control) == []

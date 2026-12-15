@@ -79,12 +79,41 @@ def test_terminate_falls_back_when_group_is_gone(monkeypatch):
     assert proc.events == ["terminate", ("wait", 3), "kill"]
 
 
+def test_terminate_gives_up_quietly_when_kill_fails(monkeypatch):
+    monkeypatch.setattr(dlmod.os, "name", "posix")
+
+    def gone(pid):
+        raise ProcessLookupError(pid)
+
+    monkeypatch.setattr(dlmod.os, "getpgid", gone, raising=False)
+
+    class Stubborn(FakeProc):
+        def kill(self):
+            self.events.append("kill")
+            raise ProcessLookupError(self.pid)
+
+    proc = Stubborn(wait_error=subprocess.TimeoutExpired("ffmpeg", 3))
+    dlmod._terminate_process(proc)
+    assert proc.events == ["terminate", ("wait", 3), "kill"]
+
+
 def test_terminate_on_windows_sends_ctrl_break(monkeypatch):
     monkeypatch.setattr(dlmod.os, "name", "nt")
     monkeypatch.setattr(dlmod.signal, "CTRL_BREAK_EVENT", 1, raising=False)
     proc = FakeProc(wait_error=subprocess.TimeoutExpired("ffmpeg", 3))
     dlmod._terminate_process(proc)
     assert proc.events == [("signal", 1), ("wait", 3), "kill"]
+
+
+def test_terminate_tolerates_process_without_wait(posix):
+    class NoWait:
+        pid = 55
+
+        def poll(self):
+            return None
+
+    dlmod._terminate_process(NoWait())
+    assert posix == [(55, signal.SIGTERM)]
 
 
 def test_terminate_tolerates_objects_without_process_api():
@@ -100,7 +129,7 @@ def test_terminate_really_stops_a_child_process():
         dlmod._terminate_process(proc)
         assert proc.poll() is not None
     finally:
-        if proc.poll() is None:
+        if proc.poll() is None:  # pragma: no cover - only if the test failed
             proc.kill()
 
 
@@ -132,7 +161,7 @@ def test_control_cancel_stops_registered_process_and_driver(monkeypatch):
         proc.wait(timeout=10)
         assert closed.wait(5)
     finally:
-        if proc.poll() is None:
+        if proc.poll() is None:  # pragma: no cover - only if the test failed
             proc.kill()
         control.unregister(proc)
 

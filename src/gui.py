@@ -741,6 +741,7 @@ def build_app(root):
         start_selected_btn=start_selected_btn,
         start_all_btn=start_all_btn,
         add_btn=add_btn,
+        form_widgets=form_widgets,
         queue_listbox=queue_listbox,
         drama_queue=drama_queue,
         queue_file=queue_file,
@@ -768,5 +769,5 @@ def main():
     root.mainloop()
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # pragma: no cover
     main()
