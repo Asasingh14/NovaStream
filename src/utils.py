@@ -3,7 +3,8 @@ Utilities for NovaStream.
 """
 
 from art import text2art
-from colorama import init as colorama_init, Fore
+from colorama import Fore
+from colorama import init as colorama_init
 
 # initialize colorama
 colorama_init(autoreset=True)

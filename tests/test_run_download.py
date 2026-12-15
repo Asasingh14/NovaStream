@@ -1,6 +1,8 @@
 import os
+
 import src.downloader as dlmod
 from src.downloader import run_download
+
 
 class DummyPool:
     def __init__(self, workers):

@@ -1,13 +1,17 @@
 """
 Episode link scraper for NovaStream.
 """
+import logging
 import re
 import time
-import requests
-import logging
-from bs4 import BeautifulSoup
 from urllib.parse import urljoin
+
+import requests
+from bs4 import BeautifulSoup
+
 from src.driver import close_driver, get_driver
+
+logger = logging.getLogger(__name__)
 
 
 def find_episode_links(homepage_url, control=None):
@@ -23,7 +27,7 @@ def find_episode_links(homepage_url, control=None):
         r.raise_for_status()
         soup = BeautifulSoup(r.text, "html.parser")
     except requests.RequestException as e:
-        logging.warning(f"Failed to fetch homepage from {homepage_url}: {e}")
+        logger.warning(f"Failed to fetch homepage from {homepage_url}: {e}")
         soup = None
 
     links = []
@@ -65,9 +69,9 @@ def find_episode_links(homepage_url, control=None):
                     num = int(m.group(1))
                     full = urljoin(homepage_url, a["href"])
                     links.append((num, full))
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - Selenium is imported lazily, so its exception types are not available here
             if not control or not control.cancelled.is_set():
-                logging.warning(f"Selenium fallback scraping failed: {e}")
+                logger.warning(f"Selenium fallback scraping failed: {e}")
         finally:
             if driver is not None:
                 if control:

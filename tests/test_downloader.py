@@ -1,9 +1,12 @@
-from src.downloader import download_episode, run_download
-import src.downloader as dlmod
-import pytest
 import logging
 from pathlib import Path
 from threading import Event
+
+import pytest
+
+import src.downloader as dlmod
+from src.downloader import download_episode, run_download
+
 
 class DummyRes:
     def __init__(self, code):

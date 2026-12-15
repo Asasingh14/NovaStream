@@ -1,7 +1,10 @@
 import time
 from threading import Event
+
 import pytest
+
 from src.manifest import get_manifest_urls
+
 
 class DummyReq:
     def __init__(self, url, headers):
@@ -49,7 +52,7 @@ def test_get_manifest_urls_autoplay_exception(monkeypatch, capsys):
     # Prepare DummyDriver that raises on execute_script
     class DummyDriverExec(DummyDriver):
         def execute_script(self, script):
-            raise Exception('no video')
+            raise RuntimeError('no video')
     monkeypatch.setattr('src.manifest.get_driver', lambda: DummyDriverExec())
     # Patch time.sleep
     monkeypatch.setattr(time, 'sleep', lambda x: None)

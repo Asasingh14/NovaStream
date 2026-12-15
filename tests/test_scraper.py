@@ -1,7 +1,10 @@
-from src.scraper import find_episode_links
 import logging
-import requests
 from threading import Event
+
+import requests
+
+from src.scraper import find_episode_links
+
 
 class DummyResp:
     def __init__(self, text):
@@ -38,7 +41,7 @@ def test_find_episode_links_none(monkeypatch):
     # No links and fallback driver raises
     monkeypatch.setattr('src.scraper.requests.get', lambda *args, **kwargs: DummyResp(''))
     def bad_driver():
-        raise Exception('no driver')
+        raise RuntimeError('no driver')
     monkeypatch.setattr('src.scraper.get_driver', bad_driver)
     links = find_episode_links('https://none/')
     assert links == []

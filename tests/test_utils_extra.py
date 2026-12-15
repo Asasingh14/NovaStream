@@ -1,5 +1,7 @@
-from src.utils import banner
 from colorama import Fore
+
+from src.utils import banner
+
 
 def test_banner(monkeypatch, capsys):
     # Monkeypatch text2art to return a known banner

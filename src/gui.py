@@ -1,6 +1,5 @@
 """Tkinter GUI for NovaStream."""
 
-import importlib.resources as resources
 import json
 import logging
 import multiprocessing as mp
@@ -8,6 +7,7 @@ import os
 import queue
 import re
 import tkinter as tk
+from importlib import resources
 from multiprocessing.dummy import Pool as ThreadPool
 from threading import Event, Thread
 from tkinter import filedialog, messagebox, simpledialog, ttk
@@ -15,6 +15,8 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from src.downloader import DownloadControl, download_episode, sanitize_path_component
 from src.scraper import find_episode_links
 from src.utils import expand_ranges
+
+logger = logging.getLogger(__name__)
 
 
 def _queue_file_path():
@@ -35,7 +37,7 @@ def main():
         app_icon = tk.PhotoImage(file=str(icon_path))
         root.iconphoto(False, app_icon)
     except (AttributeError, FileNotFoundError, tk.TclError) as e:
-        logging.warning("Failed to set window icon: %s", e)
+        logger.warning("Failed to set window icon: %s", e)
 
     menubar = tk.Menu(root)
     file_menu = tk.Menu(menubar, tearoff=False)
@@ -61,7 +63,7 @@ def main():
         header.logo_source = logo_source
         header.image = logo
     except (AttributeError, FileNotFoundError, tk.TclError) as e:
-        logging.warning("Failed to load logo image: %s", e)
+        logger.warning("Failed to load logo image: %s", e)
         ttk.Label(header, text="NovaStream", font=("Segoe UI", 16)).grid(row=0, column=0)
 
     main_frame = ttk.Frame(root, padding=(20, 10))
@@ -168,7 +170,7 @@ def main():
             try:
                 callback()
             except Exception:
-                logging.exception("GUI update failed")
+                logger.exception("GUI update failed")
         root.after(50, process_ui_events)
 
     root.after(50, process_ui_events)
@@ -210,7 +212,7 @@ def main():
             with open(queue_file, "w", encoding="utf-8") as queue_handle:
                 json.dump(drama_queue, queue_handle, indent=2)
         except OSError as e:
-            logging.error("Failed to save drama queue: %s", e)
+            logger.error("Failed to save drama queue: %s", e)
             messagebox.showerror("Queue Error", f"Could not save the queue:\n{e}")
 
     def load_queue():
@@ -221,7 +223,7 @@ def main():
         except FileNotFoundError:
             return
         except (OSError, ValueError, TypeError) as e:
-            logging.warning("Failed to load drama queue: %s", e)
+            logger.warning("Failed to load drama queue: %s", e)
             return
         for config in saved:
             if isinstance(config, dict) and config.get("url"):
@@ -493,15 +495,16 @@ def main():
                 workers = max(1, min(max_workers, int(config.get("workers", 4))))
                 retries = max(0, int(config.get("retries", 3)))
                 pool = ThreadPool(workers)
-                completed = successes = failures = 0
+                successes = failures = 0
                 arguments = [
                     (drama_name, number, episode_url, drama_dir, 0, retries, control)
                     for number, episode_url in episodes
                 ]
-                for result in pool.imap_unordered(download_episode, arguments):
+                for completed, result in enumerate(
+                    pool.imap_unordered(download_episode, arguments), start=1
+                ):
                     if control.cancelled.is_set():
                         break
-                    completed += 1
                     successes += int(bool(result))
                     failures += int(not result)
                     post_progress(
@@ -514,13 +517,13 @@ def main():
                 if control.cancelled.is_set():
                     post_ui(lambda: finish(successes, failures, True, drama_dir=drama_dir))
                 else:
-                    logging.info("Session complete: %s succeeded, %s failed", successes, failures)
+                    logger.info("Session complete: %s succeeded, %s failed", successes, failures)
                     post_ui(lambda: finish(successes, failures, drama_dir=drama_dir))
             except Exception as e:
                 if control.cancelled.is_set():
                     post_ui(lambda: finish(cancelled=True))
                 else:
-                    logging.exception("Download job failed")
+                    logger.exception("Download job failed")
                     post_ui(lambda message=str(e): finish(error_message=message))
             finally:
                 if pool:

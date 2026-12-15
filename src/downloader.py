@@ -1,26 +1,30 @@
 """
 Downloader module for NovaStream.
 """
+import logging
+import multiprocessing as mp
 import os
 import re
-import logging
-import subprocess  # nosec B404
-import multiprocessing as mp
 import signal
+import subprocess  # nosec B404
 import threading
+import tkinter as tk
 import unicodedata
 from dataclasses import dataclass
-import requests
-from bs4 import BeautifulSoup
-from tqdm import tqdm
-from colorama import init as colorama_init, Fore
-import tkinter as tk
 from tkinter import messagebox, simpledialog
 
+import requests
+from bs4 import BeautifulSoup
+from colorama import Fore
+from colorama import init as colorama_init
+from tqdm import tqdm
+
+from src.driver import close_driver
 from src.manifest import get_manifest_urls
 from src.scraper import find_episode_links
-from src.driver import close_driver
 from src.utils import banner, expand_ranges
+
+logger = logging.getLogger(__name__)
 
 # initialize colorama
 colorama_init(autoreset=True)
@@ -164,7 +168,7 @@ def _remove_partial(path):
     except FileNotFoundError:
         pass
     except OSError as e:
-        logging.warning("Could not remove partial download %s: %s", path, e)
+        logger.warning("Could not remove partial download %s: %s", path, e)
 
 
 def sanitize_path_component(value, fallback="download"):
@@ -193,33 +197,32 @@ def sanitize_path_component(value, fallback="download"):
 def _safe_download_episode(args):
     try:
         return download_episode(args)
-    except Exception as e:
-        logging.error(f"Error in download_episode: {e}")
+    except Exception:
+        logger.exception("Error in download_episode")
         return False
 
 def download_episode(args):
     # Support throttle and retries if provided
     if len(args) == 4:
         drama_name, num, url, outdir = args
-        throttle_kbps = 0
         retries = 0
     elif len(args) == 6:
-        drama_name, num, url, outdir, throttle_kbps, retries = args
+        drama_name, num, url, outdir, _throttle_kbps, retries = args
         control = None
     elif len(args) == 7:
-        drama_name, num, url, outdir, throttle_kbps, retries, control = args
+        drama_name, num, url, outdir, _throttle_kbps, retries, control = args
     else:
         raise ValueError(f"Invalid arguments: {args}")
     if len(args) == 4:
         control = None
-    logging.info(f"Episode {num}: starting download from {url}")
+    logger.info(f"Episode {num}: starting download from {url}")
     # Fetch episode page to extract title for filename
     try:
         resp = requests.get(url, timeout=(3, 5))
         resp.raise_for_status()
         page_soup = BeautifulSoup(resp.text, 'html.parser')
     except requests.RequestException as e:
-        logging.warning(f"Failed to fetch page content from {url}: {e}")
+        logger.warning(f"Failed to fetch page content from {url}: {e}")
         raw_title = f"Episode {num}"
     else:
         raw_title = page_soup.title.get_text(" ", strip=True) if page_soup.title else f"Episode {num}"
@@ -235,11 +238,11 @@ def download_episode(args):
             if control
             else get_manifest_urls(url)
         )
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - Selenium is imported lazily, so its exception types are not available here
         if control and control.cancelled.is_set():
             return False
         error_message = getattr(e, "msg", str(e)).splitlines()[0]
-        logging.error("Episode %s: manifest retrieval error: %s", num, error_message)
+        logger.error("Episode %s: manifest retrieval error: %s", num, error_message)
         print(Fore.RED + f"[#{num}] Manifest retrieval error: {error_message}")
         return False
     if not manifests:
@@ -248,10 +251,10 @@ def download_episode(args):
         print(Fore.RED + f"[#{num}] No manifest found for {url}")
         return False
     # Prefer a master playlist, then choose deterministically.
-    m3u8 = sorted(
+    m3u8 = min(
         manifests,
         key=lambda item: ("master" not in item.lower(), item.lower()),
-    )[0]
+    )
     # Format display drama name
     drama_disp = sanitize_path_component(drama_name.replace('_', ' '), fallback="Drama")
     out_filename = f"{drama_disp} - Episode {num:02d} - {title_clean}.mp4"
@@ -261,7 +264,7 @@ def download_episode(args):
     # Resume: skip if file exists
     if os.path.exists(outpath):
         msg = f"[#{num}] Skipping download; file already exists: {out_filename}"
-        logging.info(msg)
+        logger.info(msg)
         print(Fore.YELLOW + msg)
         return True
     # Always write to a temporary file and publish atomically on success.
@@ -273,27 +276,27 @@ def download_episode(args):
         returncode, stderr_data = _run_ffmpeg(cmd, control)
     except FileNotFoundError:
         msg = "ffmpeg was not found. Install ffmpeg and ensure it is available on PATH."
-        logging.error(msg)
+        logger.error(msg)
         print(Fore.RED + f"[#{num}] {msg}")
         return False
     if returncode == 0:
         if not os.path.exists(partial_path):
             msg = f"[#{num}] ffmpeg reported success but created no output file"
-            logging.error(msg)
+            logger.error(msg)
             print(Fore.RED + msg)
             return False
         os.replace(partial_path, outpath)
         msg = f"[#{num}] Download complete → {outpath}"
-        logging.info(msg)
+        logger.info(msg)
         print(Fore.GREEN + msg)
         return True
     else:
         err_msg = stderr_data.decode('utf-8', errors='replace').strip()
-        logging.error(f"[#{num}] ffmpeg returned code {returncode}: {err_msg}")
+        logger.error(f"[#{num}] ffmpeg returned code {returncode}: {err_msg}")
         print(Fore.RED + f"[#{num}] ffmpeg error: {err_msg}")
         # Retry logic
         for attempt in range(1, retries+1):
-            logging.info(f"[#{num}] retry {attempt}/{retries}")
+            logger.info(f"[#{num}] retry {attempt}/{retries}")
             print(Fore.YELLOW + f"[#{num}] retry {attempt}/{retries}")
             _remove_partial(partial_path)
             if control and control.cancelled.is_set():
@@ -301,17 +304,17 @@ def download_episode(args):
             returncode, stderr_data = _run_ffmpeg(cmd, control)
             if returncode == 0:
                 if not os.path.exists(partial_path):
-                    logging.error("[#%s] ffmpeg retry created no output file", num)
+                    logger.error("[#%s] ffmpeg retry created no output file", num)
                     continue
                 os.replace(partial_path, outpath)
                 msg = f"[#{num}] Download complete on retry {attempt} → {outpath}"
-                logging.info(msg)
+                logger.info(msg)
                 print(Fore.GREEN + msg)
                 return True
         # If we reach here, all retries failed
         last_err = stderr_data.decode('utf-8', errors='replace').strip()
         msg = f"[#{num}] Download failed after {retries} retries. Last error: {last_err}"
-        logging.error(msg)
+        logger.error(msg)
         print(Fore.RED + msg)
         _remove_partial(partial_path)
         return False
@@ -331,7 +334,7 @@ def run_download(url, name_input, base_output, download_all, episode_list, worke
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(message)s"
     )
-    logging.info(f"Session start for '{drama_name}'")
+    logger.info(f"Session start for '{drama_name}'")
 
     # Resolve episodes
     m = re.search(r"episode[-_](\d+)", url, re.IGNORECASE)
@@ -409,5 +412,5 @@ def run_download(url, name_input, base_output, download_all, episode_list, worke
         f"✅ Done! {succeeded} succeeded, {failed} failed. Files saved in:\n{drama_dir}",
     )
     root.destroy()
-    logging.info("Session complete: %s succeeded, %s failed.", succeeded, failed)
+    logger.info("Session complete: %s succeeded, %s failed.", succeeded, failed)
     return summary

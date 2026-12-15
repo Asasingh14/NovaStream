@@ -1,5 +1,7 @@
 import pytest
+
 from src.driver import get_driver
+
 
 class DummyOptions:
     def __init__(self):

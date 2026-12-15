@@ -22,16 +22,15 @@ def get_manifest_urls(url, wait=10, control=None):
             return set()
         try:
             driver.set_page_load_timeout(max(10, wait + 5))
-        except Exception:
+        except Exception:  # noqa: BLE001 - optional driver setting; any driver error is non-fatal
             if control and control.cancelled.is_set():
                 return set()
-            pass
         driver.get(url)
         if control and control.cancelled.is_set():
             return set()
         try:
             driver.execute_script("const v = document.querySelector('video'); if(v) v.play();")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - autoplay is best effort; page scripts can fail in any way
             print(f"Warning: Failed to auto-play video: {e}")
 
         deadline = time.monotonic() + wait

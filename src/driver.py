@@ -2,13 +2,15 @@
 Web driver module for NovaStream.
 """
 
-from importlib.util import find_spec
 import logging
 import os
 import signal
-import subprocess
+import subprocess  # nosec B404
 import threading
 import warnings
+from importlib.util import find_spec
+
+logger = logging.getLogger(__name__)
 
 logging.getLogger("urllib3.connectionpool").setLevel(logging.ERROR)
 
@@ -30,8 +32,8 @@ def get_driver():
         )
         from seleniumwire import webdriver
     from selenium.webdriver.chrome.options import Options
-    from webdriver_manager.chrome import ChromeDriverManager
     from selenium.webdriver.chrome.service import Service
+    from webdriver_manager.chrome import ChromeDriverManager
     chrome_options = Options()
     chrome_options.add_argument("--headless")
     chrome_options.add_argument("--disable-gpu")
@@ -57,8 +59,8 @@ def close_driver(driver, timeout=2):
     def close():
         try:
             driver.quit()
-        except Exception as e:
-            logging.debug("Browser was already closed: %s", e)
+        except Exception:
+            logger.debug("Browser was already closed", exc_info=True)
         finally:
             finished.set()
 
@@ -70,7 +72,7 @@ def close_driver(driver, timeout=2):
 
     process = getattr(getattr(driver, "service", None), "process", None)
     if process is None:
-        logging.warning("Browser shutdown timed out and no driver process was available")
+        logger.warning("Browser shutdown timed out and no driver process was available")
         return
     try:
         process.terminate()
@@ -78,8 +80,12 @@ def close_driver(driver, timeout=2):
     except subprocess.TimeoutExpired:
         try:
             if os.name == "nt":
-                subprocess.run(
-                    ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                taskkill = os.path.join(
+                    os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe"
+                )
+                # Fixed command with an integer PID and no shell.
+                subprocess.run(  # nosec B603
+                    [taskkill, "/F", "/T", "/PID", str(process.pid)],
                     check=False,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
