@@ -23,6 +23,9 @@ jobs:
 
       - name: Set up Python
         uses: actions/setup-python@v4
+        with:
+          # setup-python's builds include tkinter; the runner's own Python does not.
+          python-version: '3.13'
 
       - name: Cache pip
         uses: actions/cache@v3
@@ -46,7 +49,8 @@ jobs:
         # xvfb-run gives the GUI tests a virtual display so they build the real window.
         run: |
           command -v xvfb-run || (sudo apt-get update && sudo apt-get install -y xvfb)
-          xvfb-run -a pytest --cov --cov-branch --cov-report=xml --junitxml=junit.xml -o junit_family=legacy
+          python -c "import tkinter"
+          NOVASTREAM_REQUIRE_GUI_TESTS=1 xvfb-run -a pytest --cov --cov-branch --cov-report=xml --junitxml=junit.xml -o junit_family=legacy
 
       - name: Build and inspect Python package
         run: |

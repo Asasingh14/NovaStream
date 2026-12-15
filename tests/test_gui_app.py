@@ -48,17 +48,24 @@ def queue_path(tmp_path, monkeypatch):
     return path
 
 
+def skip_or_fail(reason):
+    # CI sets NOVASTREAM_REQUIRE_GUI_TESTS so these tests can't be skipped there unnoticed.
+    if os.environ.get("NOVASTREAM_REQUIRE_GUI_TESTS"):
+        pytest.fail(f"GUI tests are required but cannot run: {reason}")
+    pytest.skip(reason)
+
+
 @pytest.fixture
 def make_app(queue_path, dialogs):
     if not hasattr(tk, "TkVersion"):
-        pytest.skip("tkinter is not installed")
+        skip_or_fail("tkinter is not installed")
     roots = []
 
     def factory():
         try:
             root = tk.Tk()
         except tk.TclError as exc:
-            pytest.skip(f"no display available: {exc}")
+            skip_or_fail(f"no display available: {exc}")
         roots.append(root)
         app = gui.build_app(root)
         root.update()
