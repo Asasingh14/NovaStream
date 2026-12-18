@@ -9,3 +9,5 @@ beautifulsoup4
 tqdm
 art
 colorama
+sv-ttk==2.6.1
+darkdetect==0.8.0
