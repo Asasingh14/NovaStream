@@ -120,6 +120,8 @@ jobs:
           pyinstaller --clean --strip --windowed --onefile --name novastream \
             --collect-all seleniumwire \
             --collect-all webdriver_manager \
+            --collect-data sv_ttk \
+            --collect-submodules darkdetect \
             --add-data "src/assets:src/assets" \
             src/gui.py
       - name: Upload macOS artifact
@@ -150,6 +152,8 @@ jobs:
           pyinstaller --clean --strip --windowed --onefile --name novastream.exe ^
             --collect-all seleniumwire ^
             --collect-all webdriver_manager ^
+            --collect-data sv_ttk ^
+            --collect-submodules darkdetect ^
             --add-data "src\\assets;src\\assets" ^
             src\\gui.py
       - name: Upload Windows artifact
@@ -179,6 +183,8 @@ jobs:
           pyinstaller --clean --strip --windowed --onefile --name novastream \
             --collect-all seleniumwire \
             --collect-all webdriver_manager \
+            --collect-data sv_ttk \
+            --collect-submodules darkdetect \
             --add-data "src/assets:src/assets" \
             src/gui.py
       - name: Upload Linux artifact

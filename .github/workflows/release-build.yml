@@ -99,6 +99,8 @@ jobs:
           pyinstaller --clean --windowed --onefile --name NovaStream${{ matrix.ext }} ^
             --collect-all seleniumwire ^
             --collect-all webdriver_manager ^
+            --collect-data sv_ttk ^
+            --collect-submodules darkdetect ^
             --add-data "src\\assets;src\\assets" ^
             --icon "${{ matrix.icon }}" ^
             src\\gui.py
@@ -109,6 +111,8 @@ jobs:
           pyinstaller --clean --windowed --name NovaStream \
             --collect-all seleniumwire \
             --collect-all webdriver_manager \
+            --collect-data sv_ttk \
+            --collect-submodules darkdetect \
             --add-data "src/assets:src/assets" \
             --icon "${{ matrix.icon }}" \
             src/gui.py
@@ -119,6 +123,8 @@ jobs:
           pyinstaller --clean --strip --windowed --onefile --name NovaStream${{ matrix.ext }} \
             --collect-all seleniumwire \
             --collect-all webdriver_manager \
+            --collect-data sv_ttk \
+            --collect-submodules darkdetect \
             --add-data "src/assets:src/assets" \
             --icon "${{ matrix.icon }}" \
             src/gui.py

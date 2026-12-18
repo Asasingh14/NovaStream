@@ -18,7 +18,8 @@
 
 ## 🔥 Key Features
 
-- ✅ GUI powered by Tkinter for non-technical users  
+- ✅ Modern Tkinter GUI (Sun Valley theme) with light and dark mode that follows your system  
+- 📊 Live per-episode progress with pause, resume and cancel, in one window  
 - 🧠 Programmatic API for developers and automation  
 - 🔄 Range-based or full-season episode selection  
 - 💡 Smart file naming: `Drama Name - Episode XX - Title.mp4`  
@@ -73,12 +74,25 @@ novastream
 ```
 
 Then:
-1. Paste the stream homepage or episode URL  
-2. Optionally enter a drama/series name  
-3. Choose output folder  
-4. Select specific episodes (e.g., 1,3-5) or download all  
-5. Set number of workers (e.g., 4)  
-6. Click Start  
+1. Paste the series or episode URL
+2. Optionally enter a name for the folder and files
+3. Choose where to save
+4. Pick **All episodes** or **Only:** a selection such as `1, 3-5, 8`
+5. Set parallel downloads, retries and an optional start delay
+6. Click **Download now**, or **Add to queue** and then **Start all**
+
+Mistakes are flagged next to the field before anything starts. The Activity panel shows each episode's status and overall progress, and can pause, resume, cancel or open the output folder. Your theme, folder, parallel downloads, retries and window size are remembered in `~/.novastream/settings.json` (`%APPDATA%\NovaStream` on Windows), next to the saved queue.
+
+| Shortcut (Cmd on macOS) | Action |
+|---|---|
+| Ctrl+Enter | Download now |
+| Ctrl+Shift+Enter | Add to queue |
+| Ctrl+O | Choose the output folder |
+| Ctrl+L | Jump to the URL field |
+| Esc | Cancel the running download |
+| Delete | Remove the selected queue items |
+| Alt+Up / Alt+Down | Move queue items |
+| F1 | Show all shortcuts |
 
 ---
 
@@ -183,7 +197,7 @@ NovaStream uses GitHub Actions:
 | ✅ Completed  | Persistent queue and delayed-start scheduling                    |
 | ⏳ Planned     | Auto-update mechanism via GitHub Releases                       |
 | ⏳ Planned     | Subtitle (.vtt) merging                                         |
-| ⏳ Planned     | Full settings GUI                                               |
+| ✅ Completed  | Themed GUI with saved settings, live progress and shortcuts     |
 | 🤖 Planned    | Discord bot integration (keyword extraction & API-driven download) |
 
 ---

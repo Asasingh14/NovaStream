@@ -21,7 +21,9 @@ dependencies = [
     "tqdm",
     "art",
     "colorama",
-    "blinker<1.5"
+    "blinker<1.5",
+    "sv-ttk==2.6.1",
+    "darkdetect==0.8.0"
 ]
 
 [project.scripts]
